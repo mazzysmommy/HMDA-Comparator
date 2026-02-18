@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<!--
+   Author: Amber Herrin
+   Date: 1/10/2026
+
+   Filename: hmda-comparator.html
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>HMDA PDF Comparator</title>
+
+  <!-- You don't actually need to load pdf.js here AND import it below,
+       but this won't hurt. You can remove this script tag if you want. -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.7.76/pdf.min.mjs" type="module"></script>
+
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; max-width: 1200px; margin: auto; }
+    h1 { text-align: center; color: #2c3e50; }
+    #fileInput { margin: 20px 0; }
+    button { padding: 10px 20px; font-size: 16px; background: #3498db; color: white; border: none; border-radius: 5px; cursor: pointer; }
+    button:hover { background: #2980b9; }
+    button:disabled { background: #95a5a6; cursor: not-allowed; }
+    #status { margin: 15px 0; color: #e74c3c; font-weight: bold; }
+    table { width: 100%; border-collapse: collapse; margin-top: 20px; }
+    th, td { border: 1px solid #ddd; padding: 10px; text-align: left; }
+    th { background: #34495e; color: white; }
+    .match { background: #d4edda; color: #155724; }
+    .mismatch { background: #f8d7da; color: #721c24; }
+    .not-found { color: #7f8c8d; font-style: italic; }
+  </style>
+</head>
+<body>
+
+<h1>HMDA PDF Comparator (Local)</h1>
+
+<input type="file" id="fileInput" multiple accept=".pdf" />
+<br><br>
+<button id="compareBtn" disabled>Compare Documents</button>
+<div id="status"></div>
+
+<table id="resultsTable" style="display:none;">
+  <thead>
+    <tr>
+      <th>Field</th>
+    </tr>
+  </thead>
+  <tbody></tbody>
+</table>
+
+<script type="module">
+  import * as pdfjsLib from 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.7.76/pdf.min.mjs';
+
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.7.76/pdf.worker.min.mjs';
+
+  // ------------------------------
+  // FIELD DEFINITIONS
+  // ------------------------------
+  const LOAN_FIELDS = {
+
+    // Application Date
+    'Application Date': [
+      /Application Date[:\s]*(\d{1,2}[/-]\d{1,2}[/-]\d{4})/i,
+      /Date Application Received[:\s]*(\d{1,2}[/-]\d{1,2}[/-]\d{4})/i,
+      /App Date[:\s]*(\d{1,2}[/-]\d{1,2}[/-]\d{4})/i
+    ],
+
+    // Loan Amount
+    'Loan Amount': [
+      /Loan Amount[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Amount Borrowed[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Principal Amount[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Principal[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Loan Amount\s*\(Including Fees\)[:\s]*\$?([\d,]+(?:\.\d{2})?)/i
+    ],
+
+    // Interest Rate (Initial Rate Of…)
+    'Interest Rate': [
+      /Initial Rate of[:\s]*([\d.]+%)/i,
+      /Interest Rate[:\s]*([\d.]+%)/i,
+      /Rate[:\s]*([\d.]+%)/i
+    ],
+
+    // Property Securing Value (Gross Collateral Value)
+    'Property Securing Value': [
+      /Gross Collateral Value[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Property Value[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Collateral Value[:\s]*\$?([\d,]+(?:\.\d{2})?)/i
+    ],
+
+    // Collateral Address
+    'Property Securing Address': [
+      /Property Address\s*:?\s*(.+?)(?=\s*(?:Name:|Type:|ID:|Gross Collateral Value:|Current LTV:|Approval Notes:|Property Value:|Combined Loan to Value Ratio:|Completion Status:|Notes:|$))/i,
+      /Property Securing Address\s*:?\s*(.+?)(?=\s*(?:Name:|Type:|ID:|Gross Collateral Value:|Current LTV:|Approval Notes:|Property Value:|Combined Loan to Value Ratio:|Completion Status:|Notes:|$))/i,
+      /Collateral Address\s*:?\s*(.+?)(?=\s*(?:Name:|Type:|ID:|Gross Collateral Value:|Current LTV:|Approval Notes:|Property Value:|Combined Loan to Value Ratio:|Completion Status:|Notes:|$))/i,
+      /Subject Property\s*:?\s*(.+?)(?=\s*(?:Name:|Type:|ID:|Gross Collateral Value:|Current LTV:|Approval Notes:|Property Value:|Combined Loan to Value Ratio:|Completion Status:|Notes:|$))/i
+    ],
+
+    // Combined Loan-to-Value Ratio (Current LTV)
+    'Combined Loan-to-Value Ratio': [
+      /Current LTV[:\s]*([\d.]+%)/i,
+      /CLTV[:\s]*([\d.]+%)/i,
+      /Combined Loan to Value Ratio[:\s]*([\d.]+%)/i
+    ],
+
+    // Debt-to-Income Ratio (DTI)
+    'Debt-to-Income Ratio': [
+      /DTI[:\s]*([\d.]+%)/i,
+      /Debt to Income Ratio[:\s]*([\d.]+%)/i,
+      /Debt-to-Income[:\s]*([\d.]+%)/i
+    ],
+
+    // Income of Applicant (Monthly)
+    'Income of Applicant': [
+      /Total Income[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Income of Applicant[:\s]*\$?([\d,]+(?:\.\d{2})?)/i,
+      /Annual Income[:\s]*\$?([\d,]+(?:\.\d{2})?)/i
+    ],
+
+    // Applicant Ethnicity
+    'Applicant Ethnicity': [
+      /Ethnicity\s*:\s*(.+?)(?=$|\n)/i,
+      /Applicant Ethnicity\s*:\s*(.+?)(?=$|\n)/i
+    ],
+
+    // Applicant Race
+    'Applicant Race': [
+      /Race\s*:\s*(.+?)(?=$|\n)/i,
+      /Applicant Race\s*:\s*(.+?)(?=$|\n)/i
+    ],
+
+    // Applicant Sex
+    'Applicant Sex': [
+      /Sex\s*:\s*(.+?)(?=$|\n)/i,
+      /Applicant Sex\s*:\s*(.+?)(?=$|\n)/i
+    ],
+
+    // Units
+    'Units': [
+      /Units\s*:\s*(.+?)(?=$|\n)/i,
+      /Number of Units\s*:\s*(.+?)(?=$|\n)/i
+    ],
+
+    // HOEPA Status
+    'HOEPA': [
+      /HOEPA Status\s*:\s*(.+?)(?=$|\n)/i,
+      /HOEPA\s*:\s*(.+?)(?=$|\n)/i
+    ]
+  };
+
+  // ------------------------------
+  // ENABLE BUTTON WHEN FILES SELECTED
+  // ------------------------------
+  const fileInput = document.getElementById('fileInput');
+  const compareBtn = document.getElementById('compareBtn');
+
+  fileInput.addEventListener('change', () => {
+    compareBtn.disabled = fileInput.files.length < 2;
+  });
+
+  // ------------------------------
+  // READ PDF TEXT
+  // ------------------------------
+  async function extractTextFromPDF(file) {
+    const arrayBuffer = await file.arrayBuffer();
+    const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
+
+    let fullText = '';
+
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      fullText += content.items.map(item => item.str).join(' ') + '\n';
+    }
+
+    return fullText;
+  }
+
+  // ------------------------------
+  // EXTRACT FIELDS
+  // ------------------------------
+  function extractFields(text) {
+    const result = {};
+
+    for (const field in LOAN_FIELDS) {
+      const patterns = LOAN_FIELDS[field];
+      let found = null;
+
+      for (const regex of patterns) {
+        const match = text.match(regex);
+        if (match) {
+          found = match[1].trim();
+          break;
+        }
+      }
+
+      result[field] = found || null;
+    }
+
+    return result;
+  }
+
+  // ------------------------------
+  // COMPARE DOCUMENTS
+  // ------------------------------
+  compareBtn.addEventListener('click', async () => {
+    const files = [...fileInput.files];
+    const status = document.getElementById('status');
+    const table = document.getElementById('resultsTable');
+    const tbody = table.querySelector('tbody');
+    const theadRow = table.querySelector('thead tr');
+
+    status.textContent = 'Processing PDFs...';
+    tbody.innerHTML = '';
+    theadRow.innerHTML = '<th>Field</th>';
+
+    try {
+      const extracted = [];
+
+      for (const file of files) {
+        const text = await extractTextFromPDF(file);
+        extracted.push(extractFields(text));
+
+        const th = document.createElement('th');
+        th.textContent = file.name;
+        theadRow.appendChild(th);
+      }
+
+      // Build comparison table
+      for (const field in LOAN_FIELDS) {
+        const row = document.createElement('tr');
+        const fieldCell = document.createElement('td');
+        fieldCell.textContent = field;
+        row.appendChild(fieldCell);
+
+        const values = extracted.map(obj => obj[field]);
+
+        values.forEach((value, idx) => {
+          const cell = document.createElement('td');
+
+          if (!value) {
+            cell.textContent = 'Not found';
+            cell.classList.add('not-found');
+          } else {
+            cell.textContent = value;
+          }
+
+          // Highlight mismatches vs first document
+          if (idx > 0) {
+            if (value !== values[0]) {
+              cell.classList.add('mismatch');
+            } else {
+              cell.classList.add('match');
+            }
+          }
+
+          row.appendChild(cell);
+        });
+
+        tbody.appendChild(row);
+      }
+
+      table.style.display = 'table';
+      status.textContent = 'Comparison complete.';
+    } catch (err) {
+      console.error(err);
+      status.textContent = 'Error processing PDFs.';
+      alert(err.message);
+    }
+  });
+</script>
+
+</body>
+</html>
